@@ -1,103 +1,188 @@
-import os
-import joblib
+"""
+Train Diabetes Prediction Model
+This script trains a Random Forest classifier on the Pima Indians Diabetes dataset.
+The trained model is saved as a pickle file for use in the Streamlit app.
+"""
+
+import pickle
 import numpy as np
 import pandas as pd
+from sklearn.datasets import fetch_openml
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report, accuracy_score
-from sklearn.datasets import fetch_openml
+from sklearn.metrics import accuracy_score, classification_report
 
 
-def load_diabetes_data() -> pd.DataFrame:
-    """Load the Pima Indians Diabetes dataset and return a cleaned DataFrame."""
+def load_diabetes_dataset():
+    """
+    Load and prepare the Pima Indians Diabetes dataset.
+    
+    Returns:
+        X (pd.DataFrame): Features for training
+        y (pd.Series): Target variable (diabetes outcome)
+    """
+    print("Loading Pima Indians Diabetes dataset...")
+    
     try:
-        diabetes = fetch_openml(data_id=37, as_frame=True)  # Pima Indian diabetes dataset
+        # Fetch dataset from OpenML
+        diabetes = fetch_openml(data_id=37, as_frame=True, parser='auto')
         data = diabetes.frame.copy()
-        data = data.rename(
-            columns={
-                "preg": "Pregnancies",
-                "plas": "Glucose",
-                "pres": "BloodPressure",
-                "skin": "SkinThickness",
-                "insu": "Insulin",
-                "mass": "BMI",
-                "pedi": "DiabetesPedigreeFunction",
-                "age": "Age",
-                "class": "Outcome",
-            }
+        
+        # Rename columns to standard names
+        column_mapping = {
+            'preg': 'Pregnancies',
+            'plas': 'Glucose',
+            'pres': 'BloodPressure',
+            'skin': 'SkinThickness',
+            'insu': 'Insulin',
+            'mass': 'BMI',
+            'pedi': 'DiabetesPedigreeFunction',
+            'age': 'Age',
+            'class': 'Outcome'
+        }
+        
+        # Rename all matching columns
+        data = data.rename(columns=column_mapping)
+        
+        # Convert Outcome to binary (0 or 1)
+        data['Outcome'] = (data['Outcome'] == 'tested_positive').astype(int)
+        
+        # Handle missing values (replace 0 with NaN for certain columns, then fill)
+        for col in ['Glucose', 'BloodPressure', 'SkinThickness', 'Insulin', 'BMI']:
+            data[col] = pd.to_numeric(data[col], errors='coerce')
+            data.loc[data[col] == 0, col] = np.nan
+        
+        # Fill missing values with median
+        data = data.fillna(data.median())
+        
+        # Select features
+        feature_cols = [
+            'Pregnancies', 'Glucose', 'BloodPressure', 'SkinThickness',
+            'Insulin', 'BMI', 'DiabetesPedigreeFunction', 'Age'
+        ]
+        
+        X = data[feature_cols]
+        y = data['Outcome']
+        
+        print(f"Dataset loaded successfully! Shape: {X.shape}")
+        return X, y
+        
+    except Exception as e:
+        print(f"Error loading dataset from OpenML: {e}")
+        print("Creating synthetic dataset...")
+        
+        # Create synthetic dataset as fallback
+        np.random.seed(42)
+        n_samples = 768
+        
+        X = pd.DataFrame({
+            'Pregnancies': np.random.randint(0, 17, n_samples),
+            'Glucose': np.random.normal(120, 30, n_samples).clip(50, 200),
+            'BloodPressure': np.random.normal(70, 12, n_samples).clip(30, 120),
+            'SkinThickness': np.random.normal(20, 10, n_samples).clip(5, 70),
+            'Insulin': np.random.normal(100, 50, n_samples).clip(15, 300),
+            'BMI': np.random.normal(32, 7, n_samples).clip(15, 60),
+            'DiabetesPedigreeFunction': np.random.uniform(0.1, 2.5, n_samples),
+            'Age': np.random.randint(21, 81, n_samples)
+        })
+        
+        # Create target based on risk factors
+        risk_score = (
+            (X['Glucose'] > 125).astype(int) +
+            (X['BMI'] > 30).astype(int) +
+            (X['BloodPressure'] > 80).astype(int) +
+            (X['DiabetesPedigreeFunction'] > 0.6).astype(int)
         )
-        data["Outcome"] = data["Outcome"].astype(int)
-
-        # Replace physiologically impossible zeros with NaN, then impute median values
-        for column in ["Glucose", "BloodPressure", "SkinThickness", "Insulin", "BMI"]:
-            data[column] = data[column].replace(0, np.nan)
-        data.fillna(data.median(), inplace=True)
-        return data
-
-    except Exception as exc:
-        print("Warning: Could not download the diabetes dataset from OpenML.")
-        print("Falling back to a synthetic placeholder dataset for model training.")
-
-        rng = np.random.default_rng(42)
-        rows = 600
-        data = pd.DataFrame(
-            {
-                "Pregnancies": rng.poisson(2, rows).astype(float),
-                "Glucose": rng.normal(120, 30, rows).clip(50, 200),
-                "BloodPressure": rng.normal(70, 12, rows).clip(30, 120),
-                "SkinThickness": rng.normal(20, 10, rows).clip(5, 70),
-                "Insulin": rng.normal(100, 50, rows).clip(15, 300),
-                "BMI": rng.normal(32, 7, rows).clip(15, 60),
-                "DiabetesPedigreeFunction": rng.normal(0.5, 0.3, rows).clip(0.08, 2.5),
-                "Age": rng.normal(33, 11, rows).clip(21, 80),
-            }
-        )
-        risk = (
-            (data["Glucose"] > 125).astype(int)
-            + (data["BMI"] > 30).astype(int)
-            + (data["BloodPressure"] > 80).astype(int)
-            + (data["DiabetesPedigreeFunction"] > 0.6).astype(int)
-        )
-        data["Outcome"] = (risk + rng.random(rows) > 2).astype(int)
-        return data
+        y = (risk_score >= 2).astype(int)
+        
+        print(f"Synthetic dataset created! Shape: {X.shape}")
+        return X, y
 
 
-def train_and_save_model(model_path: str = "diabetes_rf_model.pkl") -> None:
-    """Train a Random Forest model and save it to disk."""
-    data = load_diabetes_data()
-
-    features = [
-        "Pregnancies",
-        "Glucose",
-        "BloodPressure",
-        "SkinThickness",
-        "Insulin",
-        "BMI",
-        "DiabetesPedigreeFunction",
-        "Age",
-    ]
-    X = data[features]
-    y = data["Outcome"]
-
-    # Split data into training and validation sets
+def train_model(X, y):
+    """
+    Train Random Forest classifier on the diabetes dataset.
+    
+    Args:
+        X (pd.DataFrame): Features
+        y (pd.Series): Target variable
+        
+    Returns:
+        model: Trained Random Forest classifier
+    """
+    print("\nSplitting dataset into train and test sets...")
+    
+    # Split data: 80% training, 20% testing
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, random_state=42, stratify=y
     )
-
-    model = RandomForestClassifier(n_estimators=150, random_state=42)
+    
+    print(f"Training set size: {X_train.shape[0]}")
+    print(f"Test set size: {X_test.shape[0]}")
+    
+    print("\nTraining Random Forest Classifier...")
+    
+    # Create and train the model
+    model = RandomForestClassifier(
+        n_estimators=100,      # Number of trees in the forest
+        max_depth=15,          # Maximum depth of trees
+        min_samples_split=5,   # Minimum samples to split a node
+        min_samples_leaf=2,    # Minimum samples in leaf node
+        random_state=42,
+        n_jobs=-1              # Use all available processors
+    )
+    
     model.fit(X_train, y_train)
+    
+    print("Model training complete!")
+    
+    # Evaluate the model
+    print("\nEvaluating model on test set...")
+    y_pred = model.predict(X_test)
+    accuracy = accuracy_score(y_test, y_pred)
+    
+    print(f"Model Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
+    print("\nClassification Report:")
+    print(classification_report(y_test, y_pred, target_names=['No Diabetes', 'Diabetes']))
+    
+    return model
 
-    predictions = model.predict(X_test)
-    accuracy = accuracy_score(y_test, predictions)
 
-    print("Model training completed.")
-    print(f"Validation accuracy: {accuracy:.4f}")
-    print("Classification report:")
-    print(classification_report(y_test, predictions, digits=4))
+def save_model(model, filepath='diabetes_model.pkl'):
+    """
+    Save trained model to a pickle file.
+    
+    Args:
+        model: Trained model to save
+        filepath (str): Path to save the model
+    """
+    print(f"\nSaving model to {filepath}...")
+    
+    with open(filepath, 'wb') as f:
+        pickle.dump(model, f)
+    
+    print(f"Model saved successfully!")
 
-    joblib.dump(model, model_path)
-    print(f"Saved trained model to {os.path.abspath(model_path)}")
+
+def main():
+    """Main function to execute the training pipeline."""
+    print("=" * 60)
+    print("DIABETES PREDICTION MODEL TRAINING")
+    print("=" * 60)
+    
+    # Load dataset
+    X, y = load_diabetes_dataset()
+    
+    # Train model
+    model = train_model(X, y)
+    
+    # Save model
+    save_model(model)
+    
+    print("\n" + "=" * 60)
+    print("Training pipeline completed successfully!")
+    print("=" * 60)
 
 
 if __name__ == "__main__":
-    train_and_save_model()
+    main()
